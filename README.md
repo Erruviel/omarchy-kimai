@@ -29,15 +29,14 @@ Everything talks to the Kimai REST API (Kimai 2, Bearer token) through
 omarchy plugin add https://github.com/Erruviel/omarchy-kimai.git --enable
 ```
 
-Then create the credentials file — it is deliberately *not* in `shell.json`:
+Then open the panel: with no credentials it shows the **Connection** form —
+enter your Kimai address and an API token (Kimai → profile → API Access),
+hit **Test**, then **Save**. The gear button in the panel header brings the
+form back any time (e.g. to rotate the token or point at another server).
 
-```bash
-cp ~/.config/omarchy/plugins/erruviel.kimai/config/kimai.conf.example ~/.config/omarchy/kimai.conf
-chmod 600 ~/.config/omarchy/kimai.conf
-# edit URL= and TOKEN= (Kimai → profile → API Access)
-```
-
-The widget picks the file up on its next refresh.
+Credentials are written to `~/.config/omarchy/kimai.conf` (chmod 600) —
+deliberately *not* into `shell.json`. You can also create that file by hand
+from `config/kimai.conf.example`.
 
 ## Settings
 
@@ -66,6 +65,9 @@ kimai-panel start 9 15 "Yesterday's meeting" "2026-08-19 14:00" "2026-08-19 15:3
 kimai-panel stop
 kimai-panel restart 495
 kimai-panel open
+kimai-panel config                                   # current URL (token never echoed)
+kimai-panel config test https://kimai.example.com <token>
+kimai-panel config set  https://kimai.example.com <token>
 ```
 
 ## Requirements

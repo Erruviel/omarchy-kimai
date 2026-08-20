@@ -99,6 +99,58 @@ Panel {
     return Qt.formatDate(new Date(iso + "T00:00:00"), "ddd d MMM")
   }
 
+  // Connection settings editor. Opens by itself when there is nothing to
+  // show otherwise (no config, rejected token); the gear toggles it anytime.
+  property bool settingsOpen: false
+  property var config: ({})
+  property string testResult: ""
+  property bool testOk: false
+  readonly property bool needsSetup: state === "unconfigured" || state === "unauthorized"
+  readonly property bool showSettings: settingsOpen || (needsSetup && state !== "loading")
+
+  function loadConfig() { if (!configProc.running) configProc.running = true }
+  function updateConfig(raw) {
+    try {
+      config = JSON.parse(raw)
+      if (!urlField.activeFocus) urlField.text = config.url || ""
+    } catch (e) {}
+  }
+  function toggleSettings() {
+    settingsOpen = !settingsOpen
+    testResult = ""
+    if (settingsOpen) loadConfig()
+  }
+  function testConnection() {
+    if (testProc.running) return
+    testResult = "Testing…"; testOk = false
+    testProc.command = [panelScript, "config", "test", urlField.text.trim(), tokenField.text.trim()]
+    testProc.running = true
+  }
+  function onTestDone(raw) {
+    try {
+      var r = JSON.parse(raw)
+      testOk = r.ok === true
+      testResult = testOk ? "Connected as " + r.user : (r.message || "Failed")
+    } catch (e) { testOk = false; testResult = "Failed" }
+  }
+  function saveConnection() {
+    if (saveProc.running) return
+    saveProc.command = [panelScript, "config", "set", urlField.text.trim(), tokenField.text.trim()]
+    saveProc.running = true
+  }
+  function onSaveDone(raw, code) {
+    try {
+      var r = JSON.parse(raw)
+      if (r.error) { testOk = false; testResult = r.message || "Save failed"; return }
+    } catch (e) {}
+    tokenField.text = ""
+    settingsOpen = false
+    testResult = ""
+    info = {}          // force a fresh connect with the new credentials
+    loadConfig()
+    refreshDetails()
+  }
+
   // Wall clock for the elapsed counter; ticks once a second while running.
   property double nowMs: Date.now()
 
@@ -280,8 +332,8 @@ Panel {
   }
 
   onOpenedChanged: {
-    if (opened) { lastError = ""; lastNotice = "" }
-    else pickerOpen = false
+    if (opened) { lastError = ""; lastNotice = ""; loadConfig() }
+    else { pickerOpen = false; settingsOpen = false; testResult = ""; tokenField.text = "" }
   }
 
   implicitWidth: button.implicitWidth
@@ -297,6 +349,24 @@ Panel {
     id: detailsProc
     command: [root.panelScript, "--verbose"]
     stdout: StdioCollector { waitForEnd: true; onStreamFinished: root.updateInfo(text) }
+  }
+
+  Process {
+    id: configProc
+    command: [root.panelScript, "config"]
+    stdout: StdioCollector { waitForEnd: true; onStreamFinished: root.updateConfig(text) }
+  }
+
+  Process {
+    id: testProc
+    stdout: StdioCollector { waitForEnd: true; onStreamFinished: root.onTestDone(text) }
+  }
+
+  Process {
+    id: saveProc
+    property string output: ""
+    stdout: StdioCollector { waitForEnd: true; onStreamFinished: saveProc.output = text }
+    onExited: function(code) { root.onSaveDone(saveProc.output, code) }
   }
 
   Process {
@@ -381,7 +451,7 @@ Panel {
     PanelKeyCatcher {
       id: keyCatcher
       anchors.fill: parent
-      blocked: descField.activeFocus || fromField.activeFocus || toField.activeFocus
+      blocked: descField.activeFocus || urlField.activeFocus || tokenField.activeFocus || fromField.activeFocus || toField.activeFocus
                || projectDrop.popupOpen || activityDrop.popupOpen
       onCloseRequested: root.close()
       onTabRequested: function(direction) { root.switchPanel(direction) }
@@ -422,22 +492,33 @@ Panel {
               }
             }
             trailingControl: Component {
-              Button {
-                visible: root.running
-                iconText: "󰓛"
-                text: "Stop"
-                bordered: true
-                enabled: !root.busy
-                foreground: root.barForeground
-                fontFamily: root.fontFamily
-                onClicked: root.stop()
+              Row {
+                spacing: Style.space(4)
+                Button {
+                  visible: root.running
+                  iconText: "󰓛"
+                  text: "Stop"
+                  bordered: true
+                  enabled: !root.busy
+                  foreground: root.barForeground
+                  fontFamily: root.fontFamily
+                  onClicked: root.stop()
+                }
+                Button {
+                  iconText: "󰒓"
+                  tooltipText: "Connection settings"
+                  selected: root.settingsOpen
+                  foreground: root.barForeground
+                  fontFamily: root.fontFamily
+                  onClicked: root.toggleSettings()
+                }
               }
             }
           }
 
           // ---------- Problems ----------
           Text {
-            visible: !root.ok && root.state !== "loading"
+            visible: !root.ok && root.state !== "loading" && !root.showSettings
             width: parent.width
             wrapMode: Text.WordWrap
             text: {
@@ -450,6 +531,100 @@ Panel {
             color: root.state === "unconfigured" ? root.dim : root.urgent
             font.family: root.fontFamily
             font.pixelSize: Style.font.bodySmall
+          }
+
+          // ---------- Connection ----------
+          PanelSeparator { visible: root.showSettings; foreground: root.barForeground }
+
+          Column {
+            visible: root.showSettings
+            width: parent.width
+            spacing: Style.space(8)
+
+            PanelSectionHeader {
+              text: "CONNECTION"
+              foreground: root.barForeground
+              fontFamily: root.fontFamily
+            }
+
+            Text {
+              width: parent.width
+              wrapMode: Text.WordWrap
+              text: root.state === "unauthorized"
+                ? "Kimai rejected the saved token. Paste a new one (Kimai → profile → API Access)."
+                : root.state === "unconfigured"
+                  ? "Enter your Kimai address and an API token (Kimai → profile → API Access)."
+                  : "Saved in " + (root.config.path || "~/.config/omarchy/kimai.conf") + " (chmod 600)."
+              color: root.state === "unauthorized" ? root.urgent : root.dim
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.caption
+            }
+
+            TextField {
+              id: urlField
+              width: parent.width
+              placeholderText: "https://kimai.example.com/api"
+              foreground: root.barForeground
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.bodySmall
+            }
+
+            TextField {
+              id: tokenField
+              width: parent.width
+              password: true
+              placeholderText: root.config.hasToken ? "API token (leave empty to keep the saved one)" : "API token"
+              foreground: root.barForeground
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.bodySmall
+              onAccepted: root.saveConnection()
+            }
+
+            Item {
+              width: parent.width
+              implicitHeight: Math.max(testText.implicitHeight, connButtons.implicitHeight)
+
+              Text {
+                id: testText
+                anchors.left: parent.left
+                anchors.right: connButtons.left
+                anchors.rightMargin: Style.space(8)
+                anchors.verticalCenter: parent.verticalCenter
+                elide: Text.ElideRight
+                text: root.testResult
+                color: root.testOk || root.testResult === "Testing…" ? root.dim : root.urgent
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.caption
+              }
+
+              Row {
+                id: connButtons
+                anchors.right: parent.right
+                anchors.verticalCenter: parent.verticalCenter
+                spacing: Style.space(6)
+
+                Button {
+                  iconText: "󰚥"
+                  text: "Test"
+                  fontSize: Style.font.caption
+                  bordered: true
+                  enabled: urlField.text.trim() !== "" && (tokenField.text.trim() !== "" || root.config.hasToken === true) && !testProc.running
+                  foreground: root.barForeground
+                  fontFamily: root.fontFamily
+                  onClicked: root.testConnection()
+                }
+                Button {
+                  iconText: "󰆓"
+                  text: "Save"
+                  fontSize: Style.font.caption
+                  bordered: true
+                  enabled: urlField.text.trim() !== "" && (tokenField.text.trim() !== "" || root.config.hasToken === true) && !saveProc.running
+                  foreground: root.barForeground
+                  fontFamily: root.fontFamily
+                  onClicked: root.saveConnection()
+                }
+              }
+            }
           }
 
           Text {

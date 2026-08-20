@@ -12,6 +12,9 @@
 #   kimai-panel stop [id]            stop the active entry (or a given id)
 #   kimai-panel restart <id>         start a new entry copying an old one
 #   kimai-panel open                 open Kimai in the browser
+#   kimai-panel config               current URL (token is never echoed)
+#   kimai-panel config set <url> [token]   write kimai.conf (token kept if empty)
+#   kimai-panel config test <url> <token>  probe /api/users/me with given creds
 set -o pipefail
 
 conf="${XDG_CONFIG_HOME:-$HOME/.config}/omarchy/kimai.conf"
@@ -51,6 +54,40 @@ emit_error() {
   jq -nc --arg state "$1" --arg message "${2:-}" \
     '{state: $state, message: $message, active: null, projects: [], activities: [], todaySeconds: 0, recent: []}'
 }
+
+if [[ ${1:-} == config ]]; then
+  read_conf || true
+  case ${2:-get} in
+    get)
+      jq -nc --arg url "$url" --arg conf "$conf" --argjson hasToken "$([[ -n $token ]] && echo true || echo false)" \
+        '{url: $url, hasToken: $hasToken, path: $conf}'
+      ;;
+    set)
+      newurl=${3%/}; newtoken=${4:-$token}
+      # Accept the site root too and append /api for the user.
+      [[ $newurl == */api ]] || newurl="$newurl/api"
+      [[ $newurl == http://* || $newurl == https://* ]] || { jq -nc '{error: true, message: "URL must start with http:// or https://"}'; exit 1; }
+      [[ -n $newtoken ]] || { jq -nc '{error: true, message: "Token is required"}'; exit 1; }
+      mkdir -p "$(dirname "$conf")"
+      umask 077
+      printf '# OmiKimai — written by the panel. URL is the API base, TOKEN from Kimai → profile → API Access.\nURL=%s\nTOKEN=%s\n' "$newurl" "$newtoken" > "$conf.tmp" \
+        && mv "$conf.tmp" "$conf" && chmod 600 "$conf"
+      echo '{"ok":true}'
+      ;;
+    test)
+      url=${3%/}; [[ $url == */api ]] || url="$url/api"
+      token=${4:-$token}
+      api GET /users/me
+      case $code in
+        200) jq -c '{ok: true, user: (.username // .alias // ""), version: ""}' <<<"$body" ;;
+        401|403) jq -nc '{ok: false, message: "Token rejected"}' ;;
+        000|"") jq -nc --arg u "$url" '{ok: false, message: ("Cannot reach " + $u)}' ;;
+        *) jq -nc --arg c "$code" '{ok: false, message: ("HTTP " + $c)}' ;;
+      esac
+      ;;
+  esac
+  exit 0
+fi
 
 if ! read_conf; then
   emit_error unconfigured "Create $conf with URL= and TOKEN= lines"
