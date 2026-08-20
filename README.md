@@ -7,6 +7,9 @@ timesheet, and a panel one click away:
 
 - **Start a timer** — pick a project and an activity (filtered to that
   project plus global activities), add an optional description, hit Start.
+- **Manual times** — switch the form to type a date, a begin and an end
+  time yourself: begin only starts a timer from that moment, begin + end
+  books a finished entry (forgot to start the timer? fix it here).
 - **Stop** — from the hero button, or right-click the bar icon to start/stop
   without opening the panel.
 - **Recent** — the last distinct project/activity/description combinations,
@@ -59,6 +62,7 @@ Per-widget settings live in `~/.config/omarchy/shell.json` under the
 ```bash
 kimai-panel                 # JSON status (active entry, projects, today)
 kimai-panel start 9 15 "Fixing the website"
+kimai-panel start 9 15 "Yesterday's meeting" "2026-08-19 14:00" "2026-08-19 15:30"
 kimai-panel stop
 kimai-panel restart 495
 kimai-panel open

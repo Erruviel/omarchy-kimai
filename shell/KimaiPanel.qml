@@ -44,6 +44,11 @@ Panel {
   property bool busy: false
   property string lastError: ""
 
+  // Manual mode: type the times instead of running a live timer. Date
+  // defaults to today; "From" alone starts a timer at that time, "From" +
+  // "To" books a finished entry.
+  property bool manual: false
+
   // Wall clock for the elapsed counter; ticks once a second while running.
   property double nowMs: Date.now()
 
@@ -69,7 +74,13 @@ Panel {
     return out
   }
 
-  readonly property bool canStart: ok && !busy && !running && selProject !== "" && selActivity !== ""
+  readonly property bool manualValid: !manual || (timeOk(fromField.text) && (toField.text.trim() === "" || timeOk(toField.text)))
+  readonly property bool canStart: ok && !busy && !running && selProject !== "" && selActivity !== "" && manualValid
+
+  function timeOk(t) { return /^([01]?\d|2[0-3]):[0-5]\d$/.test(String(t).trim()) }
+  function dateOk(t) { return /^\d{4}-\d{2}-\d{2}$/.test(String(t).trim()) }
+  function todayIso() { return Qt.formatDate(new Date(), "yyyy-MM-dd") }
+  function nowHm() { return Qt.formatTime(new Date(), "HH:mm") }
 
   function activityValid() {
     for (var i = 0; i < activityOptions.length; i++) if (activityOptions[i].value === selActivity) return true
@@ -158,7 +169,21 @@ Panel {
 
   function start() {
     if (!canStart) return
-    runAction(["start", selProject, selActivity, descField.text.trim()])
+    var args = ["start", selProject, selActivity, descField.text.trim()]
+    if (manual) {
+      var day = dateOk(dateField.text) ? dateField.text.trim() : todayIso()
+      args.push(day + " " + fromField.text.trim())
+      args.push(toField.text.trim() === "" ? "" : day + " " + toField.text.trim())
+    }
+    runAction(args)
+  }
+
+  function toggleManual() {
+    manual = !manual
+    if (manual) {
+      if (dateField.text === "") dateField.text = todayIso()
+      if (fromField.text === "") fromField.text = nowHm()
+    }
   }
   function stop() {
     if (!running || busy) return
@@ -183,6 +208,9 @@ Panel {
       lastError = msg
     } else {
       descField.text = ""
+      toField.text = ""
+      fromField.text = ""
+      manual = false
     }
     opened ? refreshDetails() : refresh()
   }
@@ -286,7 +314,8 @@ Panel {
     PanelKeyCatcher {
       id: keyCatcher
       anchors.fill: parent
-      blocked: descField.activeFocus || projectDrop.popupOpen || activityDrop.popupOpen
+      blocked: descField.activeFocus || dateField.activeFocus || fromField.activeFocus || toField.activeFocus
+               || projectDrop.popupOpen || activityDrop.popupOpen
       onCloseRequested: root.close()
       onTabRequested: function(direction) { root.switchPanel(direction) }
       onTextKey: function(t) {
@@ -374,10 +403,31 @@ Panel {
             width: parent.width
             spacing: Style.space(8)
 
-            PanelSectionHeader {
-              text: "START TIMER"
-              foreground: root.barForeground
-              fontFamily: root.fontFamily
+            Item {
+              width: parent.width
+              implicitHeight: Math.max(startHeader.implicitHeight, manualButton.implicitHeight)
+
+              PanelSectionHeader {
+                id: startHeader
+                text: root.manual ? "ADD ENTRY" : "START TIMER"
+                anchors.left: parent.left
+                anchors.verticalCenter: parent.verticalCenter
+                foreground: root.barForeground
+                fontFamily: root.fontFamily
+              }
+
+              Button {
+                id: manualButton
+                anchors.right: parent.right
+                anchors.verticalCenter: parent.verticalCenter
+                iconText: "󰃰"
+                text: root.manual ? "Timer" : "Manual times"
+                tooltipText: root.manual ? "Back to a live timer" : "Type begin and end times yourself"
+                fontSize: Style.font.caption
+                foreground: root.barForeground
+                fontFamily: root.fontFamily
+                onClicked: root.toggleManual()
+              }
             }
 
             Dropdown {
@@ -404,6 +454,39 @@ Panel {
               onChanged: function(v) { root.selActivity = v }
             }
 
+            Row {
+              visible: root.manual
+              width: parent.width
+              spacing: Style.space(8)
+
+              TextField {
+                id: dateField
+                width: Style.space(120)
+                placeholderText: "YYYY-MM-DD"
+                foreground: root.dateOk(text) || text === "" ? root.barForeground : root.urgent
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.bodySmall
+              }
+              TextField {
+                id: fromField
+                width: (parent.width - dateField.width - Style.space(16)) / 2
+                placeholderText: "From HH:MM"
+                foreground: root.timeOk(text) || text === "" ? root.barForeground : root.urgent
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.bodySmall
+                onAccepted: root.start()
+              }
+              TextField {
+                id: toField
+                width: fromField.width
+                placeholderText: "To HH:MM"
+                foreground: root.timeOk(text) || text === "" ? root.barForeground : root.urgent
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.bodySmall
+                onAccepted: root.start()
+              }
+            }
+
             Item {
               width: parent.width
               implicitHeight: Math.max(descField.implicitHeight, startButton.implicitHeight)
@@ -425,8 +508,8 @@ Panel {
                 id: startButton
                 anchors.right: parent.right
                 anchors.verticalCenter: parent.verticalCenter
-                iconText: "󰐊"
-                text: "Start"
+                iconText: root.manual && toField.text.trim() !== "" ? "󰄬" : "󰐊"
+                text: root.manual && toField.text.trim() !== "" ? "Add" : "Start"
                 bordered: true
                 enabled: root.canStart
                 opacity: root.busy ? 0.5 : 1
