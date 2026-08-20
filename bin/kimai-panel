@@ -11,6 +11,9 @@
 #                                    empty begin = now, empty end = running
 #   kimai-panel stop [id]            stop the active entry (or a given id)
 #   kimai-panel restart <id>         start a new entry copying an old one
+#   kimai-panel update <id> <proj> <act> <description> <begin> [end]
+#                                    edit an entry; empty end keeps a running one running
+#   kimai-panel delete <id>
 #   kimai-panel open                 open Kimai in the browser
 #   kimai-panel config               current URL (token is never echoed)
 #   kimai-panel config set <url> [token]   write kimai.conf (token kept if empty)
@@ -99,7 +102,9 @@ case ${1:-status} in
     exec xdg-open "${url%/api}/"
     ;;
 
-  start)
+  start|update)
+    mode=$1
+    if [[ $mode == update ]]; then id=$2; shift; fi
     project=$2 activity=$3 desc=${4:-} begin=${5:-} end=${6:-}
     # Normalise user-typed times through date(1): accepts "2026-08-20T08:30",
     # "2026-08-20 08:30", "08:30" (today) and rejects garbage with a clear error.
@@ -113,11 +118,23 @@ case ${1:-status} in
       end=$(norm "$end") || { body="Invalid end time" code=400; fail; }
       [[ $end > $begin ]] || { body="End must be after begin" code=400; fail; }
     fi
+    # Description is always sent on update so it can be cleared.
     payload=$(jq -nc --argjson p "$project" --argjson a "$activity" --arg d "$desc" --arg b "$begin" --arg e "$end" \
+      --argjson upd "$([[ $mode == update ]] && echo true || echo false)" \
       '{begin: $b, project: $p, activity: $a}
-       + (if $d == "" then {} else {description: $d} end)
+       + (if $d == "" and ($upd | not) then {} else {description: $d} end)
        + (if $e == "" then {} else {end: $e} end)')
-    api POST /timesheets "$payload"
+    if [[ $mode == update ]]; then
+      api PATCH "/timesheets/$id" "$payload"
+    else
+      api POST /timesheets "$payload"
+    fi
+    [[ $code == 2* ]] || fail
+    echo '{"ok":true}'
+    ;;
+
+  delete)
+    api DELETE "/timesheets/$2"
     [[ $code == 2* ]] || fail
     echo '{"ok":true}'
     ;;
@@ -161,13 +178,8 @@ case ${1:-status} in
 
     recent='[]'
     if (( verbose )); then
-      api GET "/timesheets?size=40&orderBy=begin&order=DESC"
-      recent=$(jq -c '
-        map({id, begin, end, duration, project, activity, description: (.description // "")})
-        # one row per (project, activity, description) — a restart list, not a log
-        | sort_by(.begin) | reverse
-        | [group_by([.project, .activity, .description])[] | .[0]]
-        | sort_by(.begin) | reverse | .[0:8]' <<<"$body")
+      api GET "/timesheets?size=12&orderBy=begin&order=DESC"
+      recent=$(jq -c 'map({id, begin, end, duration, project, activity, description: (.description // "")})' <<<"$body")
     fi
 
     jq -nc --argjson active "$active" --argjson projects "$projects" --argjson activities "$activities" \

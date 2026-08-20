@@ -54,6 +54,11 @@ Panel {
   property bool manual: false
   property string manualDate: ""
 
+  // Editing an existing entry reuses the manual form; null = creating.
+  property var editing: null
+  readonly property bool isEditing: editing !== null
+  property var pendingDelete: null
+
   // Inline month picker under the date button.
   property bool pickerOpen: false
   property int pickerYear: new Date().getFullYear()
@@ -177,7 +182,7 @@ Panel {
   }
 
   readonly property bool manualValid: !manual || (timeOk(fromField.text) && (toField.text.trim() === "" || timeOk(toField.text)))
-  readonly property bool canStart: ok && !busy && !running && selProject !== "" && selActivity !== "" && manualValid
+  readonly property bool canStart: ok && !busy && (!running || isEditing) && selProject !== "" && selActivity !== "" && manualValid
 
   function timeOk(t) { return /^([01]?\d|2[0-3]):[0-5]\d$/.test(String(t).trim()) }
   function dateOk(t) { return /^\d{4}-\d{2}-\d{2}$/.test(String(t).trim()) }
@@ -220,7 +225,7 @@ Panel {
     var t = Qt.formatTime(d, "HH:mm")
     if (diff === 0) return "today " + t
     if (diff === 1) return "yesterday " + t
-    return Qt.formatDate(d, "ddd d MMM")
+    return Qt.formatDate(d, "ddd d MMM") + " " + t
   }
 
   readonly property string statusText: {
@@ -249,7 +254,9 @@ Panel {
         if (!next.recent || next.recent.length === 0) next.recent = info.recent || []
         info = next
         nowMs = Date.now()
-        if (running) {
+        if (isEditing) {
+          // leave the form alone
+        } else if (running) {
           selProject = String(active.project)
           selActivity = String(active.activity)
         } else if (selProject === "" && next.recent.length > 0) {
@@ -271,6 +278,7 @@ Panel {
 
   function start() {
     if (!canStart) return
+    if (isEditing) { saveEdit(); return }
     var args = ["start", selProject, selActivity, descField.text.trim()]
     if (manual) {
       var day = dateOk(manualDate) ? manualDate : todayIso()
@@ -281,6 +289,56 @@ Panel {
         + " · " + dateLabel(day) + " · " + projectName(selProject) + " · " + activityName(selActivity)
     }
     runAction(args)
+  }
+
+  function isoDate(iso) { return Qt.formatDate(new Date(iso), "yyyy-MM-dd") }
+  function isoTime(iso) { return Qt.formatTime(new Date(iso), "HH:mm") }
+
+  function beginEdit(entry) {
+    if (busy) return
+    editing = entry
+    manual = true
+    pickerOpen = false
+    selProject = String(entry.project)
+    Qt.callLater(function() { selActivity = String(entry.activity) })
+    manualDate = isoDate(entry.begin)
+    fromField.text = isoTime(entry.begin)
+    toField.text = entry.end ? isoTime(entry.end) : ""
+    descField.text = entry.description || ""
+    lastError = ""
+  }
+
+  function cancelEdit() {
+    editing = null
+    manual = false
+    pickerOpen = false
+    fromField.text = ""
+    toField.text = ""
+    descField.text = ""
+    if (running) { selProject = String(active.project); selActivity = String(active.activity) }
+  }
+
+  function saveEdit() {
+    var day = dateOk(manualDate) ? manualDate : todayIso()
+    var from = fromField.text.trim(), to = toField.text.trim()
+    pendingNotice = "Saved #" + editing.id + " · " + dateLabel(day) + " " + from + (to ? "–" + to : "")
+      + " · " + projectName(selProject) + " · " + activityName(selActivity)
+    runAction(["update", String(editing.id), selProject, selActivity, descField.text.trim(),
+               day + " " + from, to === "" ? "" : day + " " + to])
+  }
+
+  function requestDelete(entry) {
+    if (busy) return
+    pendingDelete = entry
+  }
+
+  function acceptDelete() {
+    if (!pendingDelete) return
+    var e = pendingDelete
+    pendingDelete = null
+    if (isEditing && editing.id === e.id) cancelEdit()
+    pendingNotice = "Deleted #" + e.id + " · " + projectName(e.project) + " · " + activityName(e.activity)
+    runAction(["delete", String(e.id)])
   }
 
   function toggleManual() {
@@ -315,6 +373,7 @@ Panel {
     } else {
       lastNotice = pendingNotice
       pendingNotice = ""
+      editing = null
       if (lastNotice !== "") noticeTimer.restart()
       descField.text = ""
       toField.text = ""
@@ -333,7 +392,7 @@ Panel {
 
   onOpenedChanged: {
     if (opened) { lastError = ""; lastNotice = ""; loadConfig() }
-    else { pickerOpen = false; settingsOpen = false; testResult = ""; tokenField.text = "" }
+    else { pickerOpen = false; settingsOpen = false; testResult = ""; tokenField.text = ""; pendingDelete = null; if (isEditing) cancelEdit() }
   }
 
   implicitWidth: button.implicitWidth
@@ -445,7 +504,7 @@ Panel {
     bar: root.bar
     open: root.opened
     focusTarget: keyCatcher
-    contentWidth: panel.fittedContentWidth(Style.space(420))
+    contentWidth: panel.fittedContentWidth(Style.space(470))
     contentHeight: panel.fittedContentHeight(column.implicitHeight)
 
     PanelKeyCatcher {
@@ -458,6 +517,20 @@ Panel {
       onTextKey: function(t) {
         if (t === "r") root.refreshDetails()
         else if (t === "o") root.openKimai()
+      }
+
+      ConfirmDialog {
+        anchors.fill: parent
+        z: 10
+        opened: root.pendingDelete !== null
+        message: root.pendingDelete
+          ? "Delete entry #" + root.pendingDelete.id + " (" + root.projectName(root.pendingDelete.project) + " · "
+            + root.whenLabel(root.pendingDelete.begin) + ")? This cannot be undone."
+          : ""
+        confirmText: "Delete"
+        fontFamily: root.fontFamily
+        onConfirmed: root.acceptDelete()
+        onCanceled: root.pendingDelete = null
       }
 
       Flickable {
@@ -648,10 +721,10 @@ Panel {
           }
 
           // ---------- New entry ----------
-          PanelSeparator { visible: root.ok && !root.running; foreground: root.barForeground }
+          PanelSeparator { visible: root.ok && (!root.running || root.isEditing); foreground: root.barForeground }
 
           Column {
-            visible: root.ok && !root.running
+            visible: root.ok && (!root.running || root.isEditing)
             width: parent.width
             spacing: Style.space(8)
 
@@ -661,7 +734,7 @@ Panel {
 
               PanelSectionHeader {
                 id: startHeader
-                text: root.manual ? "ADD ENTRY" : "START TIMER"
+                text: root.isEditing ? "EDIT ENTRY" : (root.manual ? "ADD ENTRY" : "START TIMER")
                 anchors.left: parent.left
                 anchors.verticalCenter: parent.verticalCenter
                 foreground: root.barForeground
@@ -672,13 +745,13 @@ Panel {
                 id: manualButton
                 anchors.right: parent.right
                 anchors.verticalCenter: parent.verticalCenter
-                iconText: "󰃰"
-                text: root.manual ? "Timer" : "Manual times"
-                tooltipText: root.manual ? "Back to a live timer" : "Type begin and end times yourself"
+                iconText: root.isEditing ? "󰅖" : "󰃰"
+                text: root.isEditing ? "Cancel" : (root.manual ? "Timer" : "Manual times")
+                tooltipText: root.isEditing ? "Discard changes" : (root.manual ? "Back to a live timer" : "Type begin and end times yourself")
                 fontSize: Style.font.caption
                 foreground: root.barForeground
                 fontFamily: root.fontFamily
-                onClicked: root.toggleManual()
+                onClicked: root.isEditing ? root.cancelEdit() : root.toggleManual()
               }
             }
 
@@ -735,7 +808,7 @@ Panel {
               TextField {
                 id: toField
                 width: fromField.width
-                placeholderText: "To HH:MM"
+                placeholderText: root.isEditing && root.running && root.active.id === root.editing.id ? "To (running)" : "To HH:MM"
                 foreground: root.timeOk(text) || text === "" ? root.barForeground : root.urgent
                 font.family: root.fontFamily
                 font.pixelSize: Style.font.bodySmall
@@ -866,8 +939,8 @@ Panel {
                 id: startButton
                 anchors.right: parent.right
                 anchors.verticalCenter: parent.verticalCenter
-                iconText: root.manual && toField.text.trim() !== "" ? "󰄬" : "󰐊"
-                text: root.manual && toField.text.trim() !== "" ? "Add" : "Start"
+                iconText: root.isEditing ? "󰆓" : (root.manual && toField.text.trim() !== "" ? "󰄬" : "󰐊")
+                text: root.isEditing ? "Save" : (root.manual && toField.text.trim() !== "" ? "Add" : "Start")
                 bordered: true
                 enabled: root.canStart
                 opacity: root.busy ? 0.5 : 1
@@ -887,7 +960,7 @@ Panel {
             spacing: Style.space(6)
 
             PanelSectionHeader {
-              text: "RECENT"
+              text: "ENTRIES"
               foreground: root.barForeground
               fontFamily: root.fontFamily
             }
@@ -899,14 +972,22 @@ Panel {
                 id: row
                 required property var modelData
                 readonly property bool isActive: root.running && root.active.id === modelData.id
+                readonly property bool beingEdited: root.isEditing && root.editing.id === modelData.id
                 width: parent.width
-                implicitHeight: Math.max(rowText.implicitHeight, rowButton.implicitHeight)
+                implicitHeight: Math.max(rowText.implicitHeight, rowActions.implicitHeight)
                 opacity: root.busy ? 0.5 : 1
+
+                Rectangle {
+                  anchors.fill: parent
+                  anchors.margins: -Style.space(3)
+                  radius: Style.space(4)
+                  color: row.beingEdited ? root.faint : "transparent"
+                }
 
                 Column {
                   id: rowText
                   anchors.left: parent.left
-                  anchors.right: rowButton.left
+                  anchors.right: rowActions.left
                   anchors.rightMargin: Style.space(8)
                   anchors.verticalCenter: parent.verticalCenter
                   spacing: 0
@@ -922,28 +1003,51 @@ Panel {
                   Text {
                     width: parent.width
                     elide: Text.ElideRight
-                    text: (row.modelData.description ? row.modelData.description + "  ·  " : "")
-                          + root.whenLabel(row.modelData.begin)
-                          + (row.modelData.duration ? "  ·  " + root.hm(row.modelData.duration) : "")
+                    text: root.whenLabel(row.modelData.begin)
+                          + (row.modelData.end ? "–" + root.isoTime(row.modelData.end) + "  ·  " + root.hm(row.modelData.duration || 0) : "  ·  running")
+                          + (row.modelData.description ? "  ·  " + row.modelData.description : "")
                     color: root.dim
                     font.family: root.fontFamily
                     font.pixelSize: Style.font.caption
                   }
                 }
 
-                Button {
-                  id: rowButton
+                Row {
+                  id: rowActions
                   anchors.right: parent.right
                   anchors.verticalCenter: parent.verticalCenter
-                  iconText: row.isActive ? "󰓛" : "󰜉"
-                  tooltipText: row.isActive ? "Stop" : "Start again"
-                  fontSize: Style.font.caption
-                  bordered: true
-                  enabled: !root.busy && (row.isActive || !root.running)
-                  opacity: enabled ? 1 : 0.4
-                  foreground: root.barForeground
-                  fontFamily: root.fontFamily
-                  onClicked: row.isActive ? root.stop() : root.restart(row.modelData)
+                  spacing: Style.space(4)
+
+                  Button {
+                    iconText: "󰏫"
+                    tooltipText: "Edit"
+                    fontSize: Style.font.caption
+                    enabled: !root.busy
+                    selected: row.beingEdited
+                    foreground: root.barForeground
+                    fontFamily: root.fontFamily
+                    onClicked: row.beingEdited ? root.cancelEdit() : root.beginEdit(row.modelData)
+                  }
+                  Button {
+                    iconText: "󰩺"
+                    tooltipText: "Delete"
+                    fontSize: Style.font.caption
+                    enabled: !root.busy
+                    foreground: root.barForeground
+                    fontFamily: root.fontFamily
+                    onClicked: root.requestDelete(row.modelData)
+                  }
+                  Button {
+                    iconText: row.isActive ? "󰓛" : "󰜉"
+                    tooltipText: row.isActive ? "Stop" : "Start again"
+                    fontSize: Style.font.caption
+                    bordered: true
+                    enabled: !root.busy && (row.isActive || !root.running) && !root.isEditing
+                    opacity: enabled ? 1 : 0.4
+                    foreground: root.barForeground
+                    fontFamily: root.fontFamily
+                    onClicked: row.isActive ? root.stop() : root.restart(row.modelData)
+                  }
                 }
               }
             }

@@ -12,8 +12,10 @@ timesheet, and a panel one click away:
   books a finished entry (forgot to start the timer? fix it here).
 - **Stop** — from the hero button, or right-click the bar icon to start/stop
   without opening the panel.
-- **Recent** — the last distinct project/activity/description combinations,
-  each restartable with one click (`PATCH /timesheets/{id}/restart`).
+- **Entries** — the last dozen timesheets, each with **restart** (one click,
+  `PATCH /timesheets/{id}/restart`), **edit** (project, activity, date,
+  begin/end, description — the form at the top switches to "Edit entry") and
+  **delete** (behind a confirm dialog).
 - **Today** — total tracked time for the day, live while a timer runs.
 - **Idle reminder** (optional) — a desktop notification when nothing has
   been tracked for N minutes.
@@ -64,6 +66,8 @@ kimai-panel start 9 15 "Fixing the website"
 kimai-panel start 9 15 "Yesterday's meeting" "2026-08-19 14:00" "2026-08-19 15:30"
 kimai-panel stop
 kimai-panel restart 495
+kimai-panel update 495 9 15 "New description" "2026-08-19 08:00" "2026-08-19 10:30"
+kimai-panel delete 495
 kimai-panel open
 kimai-panel config                                   # current URL (token never echoed)
 kimai-panel config test https://kimai.example.com <token>
