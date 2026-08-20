@@ -1,0 +1,57 @@
+{
+  "schemaVersion": 1,
+  "id": "erruviel.kimai",
+  "name": "OmiKimai",
+  "version": "0.1.0",
+  "author": "Erruviel",
+  "license": "MIT",
+  "description": "Kimai time tracking for Omarchy: start/stop timesheets from the bar",
+  "kinds": [
+    "bar-widget"
+  ],
+  "entryPoints": {
+    "barWidget": "shell/KimaiPanel.qml"
+  },
+  "barWidget": {
+    "displayName": "OmiKimai",
+    "description": "Running timer in the bar, a panel to start/stop Kimai timesheets by project and activity",
+    "category": "Productivity",
+    "allowMultiple": false,
+    "defaultSection": "right",
+    "defaults": {
+      "interval": 60,
+      "showTimer": "On",
+      "remindIdle": 0
+    },
+    "schema": [
+      {
+        "key": "showTimer",
+        "type": "enum",
+        "label": "Elapsed time in the bar",
+        "options": [
+          "On",
+          "Off"
+        ],
+        "defaultValue": "On"
+      },
+      {
+        "key": "interval",
+        "type": "integer",
+        "label": "Refresh interval (seconds)",
+        "min": 15,
+        "max": 600,
+        "step": 15,
+        "defaultValue": 60
+      },
+      {
+        "key": "remindIdle",
+        "type": "integer",
+        "label": "Remind when no timer runs (minutes, 0 = off)",
+        "min": 0,
+        "max": 240,
+        "step": 5,
+        "defaultValue": 0
+      }
+    ]
+  }
+}

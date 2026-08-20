@@ -1,0 +1,8 @@
+# OmiKimai configuration — copy to ~/.config/omarchy/kimai.conf and chmod 600.
+# Plain KEY=VALUE lines; this file is parsed, never sourced.
+
+# Base API URL of your Kimai instance (with the /api suffix).
+URL=https://kimai.example.com/api
+
+# API token: Kimai → your profile → API Access → Create.
+TOKEN=

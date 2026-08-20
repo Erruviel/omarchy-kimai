@@ -1,0 +1,545 @@
+import QtQuick
+import Quickshell
+import Quickshell.Io
+import qs.Commons
+import qs.Ui
+
+// Kimai time tracking on the bar. All talk with the Kimai REST API happens
+// in `bin/kimai-panel` (curl + jq) — one process spawn per refresh, same
+// pattern as erruviel.docker. The bar shows a timer glyph plus the elapsed
+// time of the running timesheet; the panel starts/stops entries by project
+// and activity, and restarts recent ones with one click.
+//
+// Credentials live in ~/.config/omarchy/kimai.conf (URL= / TOKEN=, chmod
+// 600) so the token never ends up in shell.json.
+Panel {
+  id: root
+  moduleName: "erruviel.kimai"
+  ipcTarget: "erruviel.kimai"
+
+  readonly property string fontFamily: bar ? bar.fontFamily : Style.font.family
+  readonly property color dim: Qt.darker(barForeground, 1.4)
+  readonly property color urgent: bar && bar.urgent !== undefined ? bar.urgent : "#cc6666"
+  readonly property color faint: Qt.rgba(barForeground.r, barForeground.g, barForeground.b, 0.25)
+
+  readonly property string panelScript: Qt.resolvedUrl("../bin/kimai-panel").toString().replace(/^file:\/\//, "")
+
+  property var info: ({})
+  readonly property string state: info.state || "loading"
+  readonly property bool ok: state === "ok"
+  readonly property var active: info.active || null
+  readonly property bool running: active !== null
+  readonly property var projects: info.projects || []
+  readonly property var activities: info.activities || []
+  readonly property var recent: info.recent || []
+  readonly property int todaySeconds: info.todaySeconds || 0
+
+  readonly property bool showTimer: setting("showTimer", "On") !== "Off"
+  readonly property int remindIdle: setting("remindIdle", 0)
+
+  // Form state. Project/activity survive a stop so the next start is one
+  // click; the description is cleared on start.
+  property string selProject: ""
+  property string selActivity: ""
+  property bool busy: false
+  property string lastError: ""
+
+  // Wall clock for the elapsed counter; ticks once a second while running.
+  property double nowMs: Date.now()
+
+  // ------------------------------------------------------------- lookups ---
+  function projectName(id) {
+    for (var i = 0; i < projects.length; i++) if (String(projects[i].id) === String(id)) return projects[i].name
+    return ""
+  }
+  function activityName(id) {
+    for (var i = 0; i < activities.length; i++) if (String(activities[i].id) === String(id)) return activities[i].name
+    return ""
+  }
+
+  readonly property var projectOptions: projects.map(function(p) { return { value: String(p.id), label: p.name } })
+
+  // Activities bound to the chosen project plus global ones (project: null).
+  readonly property var activityOptions: {
+    var out = []
+    for (var i = 0; i < activities.length; i++) {
+      var a = activities[i]
+      if (a.project === null || String(a.project) === selProject) out.push({ value: String(a.id), label: a.name })
+    }
+    return out
+  }
+
+  readonly property bool canStart: ok && !busy && !running && selProject !== "" && selActivity !== ""
+
+  function activityValid() {
+    for (var i = 0; i < activityOptions.length; i++) if (activityOptions[i].value === selActivity) return true
+    return false
+  }
+
+  onActivityOptionsChanged: {
+    if (activityValid()) return
+    selActivity = activityOptions.length === 1 ? activityOptions[0].value : ""
+  }
+
+  // ---------------------------------------------------------------- time ---
+  readonly property int elapsedSeconds: {
+    if (!running) return 0
+    var begin = Date.parse(active.begin)
+    if (isNaN(begin)) return 0
+    return Math.max(0, Math.floor((nowMs - begin) / 1000))
+  }
+
+  function hm(seconds) {
+    var h = Math.floor(seconds / 3600)
+    var m = Math.floor((seconds % 3600) / 60)
+    return h + ":" + (m < 10 ? "0" : "") + m
+  }
+  function hms(seconds) {
+    var s = seconds % 60
+    return hm(seconds) + ":" + (s < 10 ? "0" : "") + s
+  }
+
+  function whenLabel(iso) {
+    var d = new Date(iso)
+    if (isNaN(d.getTime())) return ""
+    var today = new Date(); today.setHours(0, 0, 0, 0)
+    var diff = Math.floor((today.getTime() - new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime()) / 86400000)
+    var t = Qt.formatTime(d, "HH:mm")
+    if (diff === 0) return "today " + t
+    if (diff === 1) return "yesterday " + t
+    return Qt.formatDate(d, "ddd d MMM")
+  }
+
+  readonly property string statusText: {
+    if (state === "loading") return "Connecting…"
+    if (state === "unconfigured") return "Not configured"
+    if (state === "unauthorized") return "API token rejected"
+    if (state === "offline") return "Kimai unreachable"
+    if (busy) return running ? "Stopping…" : "Starting…"
+    if (running) return projectName(active.project) + " · " + activityName(active.activity)
+    return "No timer running"
+  }
+
+  // -------------------------------------------------------------- refresh ---
+  function refresh() {
+    if (!statusProc.running) statusProc.running = true
+  }
+  function refreshDetails() {
+    if (!detailsProc.running) detailsProc.running = true
+  }
+
+  function updateInfo(raw) {
+    try {
+      var next = JSON.parse(raw)
+      if (next && typeof next === "object") {
+        // The quick feed omits recent entries; keep the last known list.
+        if (!next.recent || next.recent.length === 0) next.recent = info.recent || []
+        info = next
+        nowMs = Date.now()
+        if (running) {
+          selProject = String(active.project)
+          selActivity = String(active.activity)
+        } else if (selProject === "" && next.recent.length > 0) {
+          selProject = String(next.recent[0].project)
+          selActivity = String(next.recent[0].activity)
+        }
+      }
+    } catch (e) {}
+  }
+
+  // -------------------------------------------------------------- actions ---
+  function runAction(args) {
+    if (busy) return
+    busy = true
+    lastError = ""
+    actionProc.command = [panelScript].concat(args)
+    actionProc.running = true
+  }
+
+  function start() {
+    if (!canStart) return
+    runAction(["start", selProject, selActivity, descField.text.trim()])
+  }
+  function stop() {
+    if (!running || busy) return
+    runAction(["stop", String(active.id)])
+  }
+  function restart(entry) {
+    if (busy || running) return
+    runAction(["restart", String(entry.id)])
+  }
+  function toggleTimer() { running ? stop() : start() }
+
+  function openKimai() {
+    root.close()
+    Quickshell.execDetached([panelScript, "open"])
+  }
+
+  function onActionDone(raw, code) {
+    busy = false
+    if (code !== 0) {
+      var msg = "Kimai request failed"
+      try { var r = JSON.parse(raw); if (r.message) msg = "HTTP " + r.code + ": " + String(r.message).slice(0, 160) } catch (e) {}
+      lastError = msg
+    } else {
+      descField.text = ""
+    }
+    opened ? refreshDetails() : refresh()
+  }
+
+  onOpenedChanged: if (opened) lastError = ""
+
+  implicitWidth: button.implicitWidth
+  implicitHeight: button.implicitHeight
+
+  Process {
+    id: statusProc
+    command: [root.panelScript]
+    stdout: StdioCollector { waitForEnd: true; onStreamFinished: root.updateInfo(text) }
+  }
+
+  Process {
+    id: detailsProc
+    command: [root.panelScript, "--verbose"]
+    stdout: StdioCollector { waitForEnd: true; onStreamFinished: root.updateInfo(text) }
+  }
+
+  Process {
+    id: actionProc
+    property string output: ""
+    stdout: StdioCollector { waitForEnd: true; onStreamFinished: actionProc.output = text }
+    onExited: function(code) { root.onActionDone(actionProc.output, code) }
+  }
+
+  Timer {
+    interval: Math.max(15, root.setting("interval", 60)) * 1000
+    running: !root.opened
+    repeat: true
+    triggeredOnStart: true
+    onTriggered: root.refresh()
+  }
+
+  Timer {
+    interval: 10000
+    running: root.opened
+    repeat: true
+    triggeredOnStart: true
+    onTriggered: root.refreshDetails()
+  }
+
+  Timer {
+    interval: 1000
+    running: root.running && (root.opened || root.showTimer)
+    repeat: true
+    onTriggered: root.nowMs = Date.now()
+  }
+
+  // Optional nag: no timer running for N minutes → one notification per
+  // idle stretch, so a lunch break doesn't turn into a notification storm.
+  Timer {
+    interval: Math.max(1, root.remindIdle) * 60000
+    running: root.remindIdle > 0 && root.ok && !root.running
+    repeat: false
+    onTriggered: Quickshell.execDetached(["notify-send", "-a", "Kimai", "No timer running",
+                                          "Nothing tracked for " + root.remindIdle + " minutes"])
+  }
+
+  // ------------------------------------------------------------------ bar ---
+  BarIconButton {
+    id: button
+    anchors.fill: parent
+    bar: root.bar
+    text: root.running && root.showTimer ? "󱎫 " + root.hm(root.elapsedSeconds) : "󱎫"
+    opacity: root.running ? 1 : 0.5
+    slotSize: root.running && root.showTimer ? -1 : Style.bar.statusSlot
+    tooltipText: ""
+    onPressed: function(b) {
+      if (b === Qt.MiddleButton) root.refresh()
+      else if (b === Qt.RightButton) root.toggleTimer()
+      else root.toggle()
+    }
+
+    Rectangle {
+      visible: root.state === "offline" || root.state === "unauthorized"
+      width: Style.space(6)
+      height: width
+      radius: width / 2
+      color: root.urgent
+      anchors.right: parent.right
+      anchors.top: parent.top
+      anchors.rightMargin: Style.space(4)
+      anchors.topMargin: Style.space(4)
+    }
+  }
+
+  // ---------------------------------------------------------------- panel ---
+  KeyboardPanel {
+    id: panel
+    anchorItem: button
+    owner: root
+    bar: root.bar
+    open: root.opened
+    focusTarget: keyCatcher
+    contentWidth: panel.fittedContentWidth(Style.space(420))
+    contentHeight: panel.fittedContentHeight(column.implicitHeight)
+
+    PanelKeyCatcher {
+      id: keyCatcher
+      anchors.fill: parent
+      blocked: descField.activeFocus || projectDrop.popupOpen || activityDrop.popupOpen
+      onCloseRequested: root.close()
+      onTabRequested: function(direction) { root.switchPanel(direction) }
+      onTextKey: function(t) {
+        if (t === "r") root.refreshDetails()
+        else if (t === "o") root.openKimai()
+      }
+
+      Flickable {
+        id: scroller
+        anchors.fill: parent
+        contentWidth: width
+        contentHeight: column.implicitHeight
+        clip: true
+        boundsBehavior: Flickable.StopAtBounds
+        interactive: contentHeight > height
+
+        Column {
+          id: column
+          width: scroller.width
+          spacing: Style.space(14)
+
+          // ---------- Hero: timer · status · stop/start ----------
+          PanelHero {
+            width: parent.width
+            title: root.running ? root.hms(root.elapsedSeconds) : "OmiKimai"
+            meta: root.statusText
+            detail: root.running && root.active.description ? root.active.description : ""
+            foreground: root.barForeground
+            fontFamily: root.fontFamily
+            iconOpacity: root.running ? 1.0 : 0.5
+            iconComponent: Component {
+              Text {
+                text: "󱎫"
+                color: root.barForeground
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.display
+              }
+            }
+            trailingControl: Component {
+              Button {
+                visible: root.running
+                iconText: "󰓛"
+                text: "Stop"
+                bordered: true
+                enabled: !root.busy
+                foreground: root.barForeground
+                fontFamily: root.fontFamily
+                onClicked: root.stop()
+              }
+            }
+          }
+
+          // ---------- Problems ----------
+          Text {
+            visible: !root.ok && root.state !== "loading"
+            width: parent.width
+            wrapMode: Text.WordWrap
+            text: {
+              if (root.state === "unconfigured")
+                return "Create ~/.config/omarchy/kimai.conf with two lines:\nURL=https://kimai.example.com/api\nTOKEN=<your API token>\nthen chmod 600 it."
+              if (root.state === "unauthorized")
+                return "Kimai rejected the token in ~/.config/omarchy/kimai.conf. Create a new one under Profile → API Access."
+              return root.info.message || "Kimai is unreachable."
+            }
+            color: root.state === "unconfigured" ? root.dim : root.urgent
+            font.family: root.fontFamily
+            font.pixelSize: Style.font.bodySmall
+          }
+
+          Text {
+            visible: root.lastError !== ""
+            width: parent.width
+            wrapMode: Text.WordWrap
+            text: "󰀦 " + root.lastError
+            color: root.urgent
+            font.family: root.fontFamily
+            font.pixelSize: Style.font.caption
+          }
+
+          // ---------- New entry ----------
+          PanelSeparator { visible: root.ok && !root.running; foreground: root.barForeground }
+
+          Column {
+            visible: root.ok && !root.running
+            width: parent.width
+            spacing: Style.space(8)
+
+            PanelSectionHeader {
+              text: "START TIMER"
+              foreground: root.barForeground
+              fontFamily: root.fontFamily
+            }
+
+            Dropdown {
+              id: projectDrop
+              width: parent.width
+              label: "Project"
+              options: root.projectOptions
+              value: root.selProject
+              foreground: root.barForeground
+              fontFamily: root.fontFamily
+              onChanged: function(v) { root.selProject = v }
+            }
+
+            Dropdown {
+              id: activityDrop
+              width: parent.width
+              label: "Activity"
+              options: root.activityOptions
+              value: root.selActivity
+              enabled: root.selProject !== ""
+              opacity: enabled ? 1 : 0.5
+              foreground: root.barForeground
+              fontFamily: root.fontFamily
+              onChanged: function(v) { root.selActivity = v }
+            }
+
+            Item {
+              width: parent.width
+              implicitHeight: Math.max(descField.implicitHeight, startButton.implicitHeight)
+
+              TextField {
+                id: descField
+                anchors.left: parent.left
+                anchors.right: startButton.left
+                anchors.rightMargin: Style.space(8)
+                anchors.verticalCenter: parent.verticalCenter
+                placeholderText: "Description (optional)"
+                foreground: root.barForeground
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.bodySmall
+                onAccepted: root.start()
+              }
+
+              Button {
+                id: startButton
+                anchors.right: parent.right
+                anchors.verticalCenter: parent.verticalCenter
+                iconText: "󰐊"
+                text: "Start"
+                bordered: true
+                enabled: root.canStart
+                opacity: root.busy ? 0.5 : 1
+                foreground: root.barForeground
+                fontFamily: root.fontFamily
+                onClicked: root.start()
+              }
+            }
+          }
+
+          // ---------- Recent ----------
+          PanelSeparator { visible: root.ok && root.recent.length > 0; foreground: root.barForeground }
+
+          Column {
+            visible: root.ok && root.recent.length > 0
+            width: parent.width
+            spacing: Style.space(6)
+
+            PanelSectionHeader {
+              text: "RECENT"
+              foreground: root.barForeground
+              fontFamily: root.fontFamily
+            }
+
+            Repeater {
+              model: root.recent
+
+              Item {
+                id: row
+                required property var modelData
+                readonly property bool isActive: root.running && root.active.id === modelData.id
+                width: parent.width
+                implicitHeight: Math.max(rowText.implicitHeight, rowButton.implicitHeight)
+                opacity: root.busy ? 0.5 : 1
+
+                Column {
+                  id: rowText
+                  anchors.left: parent.left
+                  anchors.right: rowButton.left
+                  anchors.rightMargin: Style.space(8)
+                  anchors.verticalCenter: parent.verticalCenter
+                  spacing: 0
+
+                  Text {
+                    width: parent.width
+                    elide: Text.ElideRight
+                    text: root.projectName(row.modelData.project) + " · " + root.activityName(row.modelData.activity)
+                    color: root.barForeground
+                    font.family: root.fontFamily
+                    font.pixelSize: Style.font.bodySmall
+                  }
+                  Text {
+                    width: parent.width
+                    elide: Text.ElideRight
+                    text: (row.modelData.description ? row.modelData.description + "  ·  " : "")
+                          + root.whenLabel(row.modelData.begin)
+                          + (row.modelData.duration ? "  ·  " + root.hm(row.modelData.duration) : "")
+                    color: root.dim
+                    font.family: root.fontFamily
+                    font.pixelSize: Style.font.caption
+                  }
+                }
+
+                Button {
+                  id: rowButton
+                  anchors.right: parent.right
+                  anchors.verticalCenter: parent.verticalCenter
+                  iconText: row.isActive ? "󰓛" : "󰜉"
+                  tooltipText: row.isActive ? "Stop" : "Start again"
+                  fontSize: Style.font.caption
+                  bordered: true
+                  enabled: !root.busy && (row.isActive || !root.running)
+                  opacity: enabled ? 1 : 0.4
+                  foreground: root.barForeground
+                  fontFamily: root.fontFamily
+                  onClicked: row.isActive ? root.stop() : root.restart(row.modelData)
+                }
+              }
+            }
+          }
+
+          // ---------- Footer: today · open ----------
+          PanelSeparator { visible: root.ok; foreground: root.barForeground }
+
+          Item {
+            visible: root.ok
+            width: parent.width
+            implicitHeight: Math.max(todayText.implicitHeight, openButton.implicitHeight)
+
+            Text {
+              id: todayText
+              anchors.left: parent.left
+              anchors.verticalCenter: parent.verticalCenter
+              text: "Today: " + root.hm(root.todaySeconds + (root.running ? root.elapsedSeconds : 0))
+              color: root.dim
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.bodySmall
+            }
+
+            Button {
+              id: openButton
+              anchors.right: parent.right
+              anchors.verticalCenter: parent.verticalCenter
+              iconText: "󰖟"
+              text: "Open Kimai"
+              fontSize: Style.font.caption
+              foreground: root.barForeground
+              fontFamily: root.fontFamily
+              onClicked: root.openKimai()
+            }
+          }
+        }
+      }
+    }
+  }
+}
