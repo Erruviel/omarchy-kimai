@@ -7,8 +7,8 @@ timesheet, and a panel one click away:
 
 - **Start a timer** — pick a project and an activity (filtered to that
   project plus global activities), add an optional description, hit Start.
-- **Manual times** — switch the form to type a date, a begin and an end
-  time yourself: begin only starts a timer from that moment, begin + end
+- **Manual times** — switch the form to pick a date from an inline calendar
+  and type begin and end times: begin only starts a timer from that moment, begin + end
   books a finished entry (forgot to start the timer? fix it here).
 - **Stop** — from the hero button, or right-click the bar icon to start/stop
   without opening the panel.

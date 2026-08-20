@@ -48,6 +48,52 @@ Panel {
   // defaults to today; "From" alone starts a timer at that time, "From" +
   // "To" books a finished entry.
   property bool manual: false
+  property string manualDate: ""
+
+  // Inline month picker under the date button.
+  property bool pickerOpen: false
+  property int pickerYear: new Date().getFullYear()
+  property int pickerMonth: new Date().getMonth()
+
+  readonly property var weekdayNames: ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"]
+  readonly property var pickerCells: {
+    var first = new Date(pickerYear, pickerMonth, 1)
+    var lead = (first.getDay() + 6) % 7            // Monday-first offset
+    var days = new Date(pickerYear, pickerMonth + 1, 0).getDate()
+    var cells = []
+    for (var i = 0; i < lead; i++) cells.push({ day: 0, iso: "" })
+    for (var d = 1; d <= days; d++) {
+      var iso = pickerYear + "-" + (pickerMonth < 9 ? "0" : "") + (pickerMonth + 1) + "-" + (d < 10 ? "0" : "") + d
+      cells.push({ day: d, iso: iso })
+    }
+    while (cells.length % 7 !== 0) cells.push({ day: 0, iso: "" })
+    return cells
+  }
+
+  function togglePicker() {
+    if (!pickerOpen) {
+      var d = dateOk(manualDate) ? new Date(manualDate + "T00:00:00") : new Date()
+      pickerYear = d.getFullYear()
+      pickerMonth = d.getMonth()
+    }
+    pickerOpen = !pickerOpen
+  }
+  function movePickerMonth(delta) {
+    var d = new Date(pickerYear, pickerMonth + delta, 1)
+    pickerYear = d.getFullYear()
+    pickerMonth = d.getMonth()
+  }
+  function pickDate(iso) {
+    manualDate = iso
+    pickerOpen = false
+  }
+  function dateLabel(iso) {
+    if (!dateOk(iso)) return "Pick a date"
+    if (iso === todayIso()) return "Today"
+    var y = new Date(); y.setDate(y.getDate() - 1)
+    if (iso === Qt.formatDate(y, "yyyy-MM-dd")) return "Yesterday"
+    return Qt.formatDate(new Date(iso + "T00:00:00"), "ddd d MMM")
+  }
 
   // Wall clock for the elapsed counter; ticks once a second while running.
   property double nowMs: Date.now()
@@ -171,7 +217,7 @@ Panel {
     if (!canStart) return
     var args = ["start", selProject, selActivity, descField.text.trim()]
     if (manual) {
-      var day = dateOk(dateField.text) ? dateField.text.trim() : todayIso()
+      var day = dateOk(manualDate) ? manualDate : todayIso()
       args.push(day + " " + fromField.text.trim())
       args.push(toField.text.trim() === "" ? "" : day + " " + toField.text.trim())
     }
@@ -181,7 +227,7 @@ Panel {
   function toggleManual() {
     manual = !manual
     if (manual) {
-      if (dateField.text === "") dateField.text = todayIso()
+      if (!dateOk(manualDate)) manualDate = todayIso()
       if (fromField.text === "") fromField.text = nowHm()
     }
   }
@@ -211,11 +257,15 @@ Panel {
       toField.text = ""
       fromField.text = ""
       manual = false
+      pickerOpen = false
     }
     opened ? refreshDetails() : refresh()
   }
 
-  onOpenedChanged: if (opened) lastError = ""
+  onOpenedChanged: {
+    if (opened) lastError = ""
+    else pickerOpen = false
+  }
 
   implicitWidth: button.implicitWidth
   implicitHeight: button.implicitHeight
@@ -314,7 +364,7 @@ Panel {
     PanelKeyCatcher {
       id: keyCatcher
       anchors.fill: parent
-      blocked: descField.activeFocus || dateField.activeFocus || fromField.activeFocus || toField.activeFocus
+      blocked: descField.activeFocus || fromField.activeFocus || toField.activeFocus
                || projectDrop.popupOpen || activityDrop.popupOpen
       onCloseRequested: root.close()
       onTabRequested: function(direction) { root.switchPanel(direction) }
@@ -459,13 +509,17 @@ Panel {
               width: parent.width
               spacing: Style.space(8)
 
-              TextField {
+              Button {
                 id: dateField
-                width: Style.space(120)
-                placeholderText: "YYYY-MM-DD"
-                foreground: root.dateOk(text) || text === "" ? root.barForeground : root.urgent
-                font.family: root.fontFamily
-                font.pixelSize: Style.font.bodySmall
+                width: Style.space(130)
+                iconText: "󰃭"
+                text: root.dateLabel(root.manualDate)
+                bordered: true
+                selected: root.pickerOpen
+                fontSize: Style.font.bodySmall
+                foreground: root.barForeground
+                fontFamily: root.fontFamily
+                onClicked: root.togglePicker()
               }
               TextField {
                 id: fromField
@@ -484,6 +538,108 @@ Panel {
                 font.family: root.fontFamily
                 font.pixelSize: Style.font.bodySmall
                 onAccepted: root.start()
+              }
+            }
+
+            // ---------- Date picker ----------
+            Column {
+              visible: root.manual && root.pickerOpen
+              width: parent.width
+              spacing: Style.space(4)
+
+              Item {
+                width: parent.width
+                implicitHeight: monthLabel.implicitHeight + Style.space(8)
+
+                Button {
+                  anchors.left: parent.left
+                  anchors.verticalCenter: parent.verticalCenter
+                  iconText: "󰅁"
+                  fontSize: Style.font.caption
+                  foreground: root.barForeground
+                  fontFamily: root.fontFamily
+                  onClicked: root.movePickerMonth(-1)
+                }
+                Text {
+                  id: monthLabel
+                  anchors.centerIn: parent
+                  text: Qt.formatDate(new Date(root.pickerYear, root.pickerMonth, 1), "MMMM yyyy")
+                  color: root.barForeground
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.bodySmall
+                  font.bold: true
+
+                  MouseArea {
+                    anchors.fill: parent
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: root.pickDate(root.todayIso())
+                  }
+                }
+                Button {
+                  anchors.right: parent.right
+                  anchors.verticalCenter: parent.verticalCenter
+                  iconText: "󰅂"
+                  fontSize: Style.font.caption
+                  foreground: root.barForeground
+                  fontFamily: root.fontFamily
+                  onClicked: root.movePickerMonth(1)
+                }
+              }
+
+              Grid {
+                id: dayGrid
+                columns: 7
+                width: parent.width
+                readonly property real cell: Math.floor(width / 7)
+
+                Repeater {
+                  model: root.weekdayNames
+                  Text {
+                    required property string modelData
+                    width: dayGrid.cell
+                    horizontalAlignment: Text.AlignHCenter
+                    text: modelData
+                    color: root.dim
+                    font.family: root.fontFamily
+                    font.pixelSize: Style.font.caption
+                  }
+                }
+
+                Repeater {
+                  model: root.pickerCells
+                  Rectangle {
+                    id: dayCell
+                    required property var modelData
+                    readonly property bool isToday: modelData.iso === root.todayIso()
+                    readonly property bool isSelected: modelData.iso !== "" && modelData.iso === root.manualDate
+                    readonly property bool future: modelData.iso > root.todayIso()
+                    width: dayGrid.cell
+                    height: Style.space(26)
+                    radius: Style.space(4)
+                    color: isSelected ? root.barForeground
+                         : (dayArea.containsMouse && modelData.day > 0 ? root.faint : "transparent")
+                    border.width: isToday && !isSelected ? 1 : 0
+                    border.color: root.barForeground
+
+                    Text {
+                      anchors.centerIn: parent
+                      text: dayCell.modelData.day > 0 ? dayCell.modelData.day : ""
+                      color: dayCell.isSelected ? Color.popups.background : (dayCell.future ? root.dim : root.barForeground)
+                      font.family: root.fontFamily
+                      font.pixelSize: Style.font.caption
+                      font.bold: dayCell.isToday
+                    }
+
+                    MouseArea {
+                      id: dayArea
+                      anchors.fill: parent
+                      enabled: dayCell.modelData.day > 0
+                      hoverEnabled: true
+                      cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+                      onClicked: root.pickDate(dayCell.modelData.iso)
+                    }
+                  }
+                }
               }
             }
 
