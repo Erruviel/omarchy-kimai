@@ -128,7 +128,9 @@ case ${1:-status} in
       recent=$(jq -c '
         map({id, begin, end, duration, project, activity, description: (.description // "")})
         # one row per (project, activity, description) — a restart list, not a log
-        | unique_by([.project, .activity, .description]) | sort_by(.begin) | reverse | .[0:8]' <<<"$body")
+        | sort_by(.begin) | reverse
+        | [group_by([.project, .activity, .description])[] | .[0]]
+        | sort_by(.begin) | reverse | .[0:8]' <<<"$body")
     fi
 
     jq -nc --argjson active "$active" --argjson projects "$projects" --argjson activities "$activities" \

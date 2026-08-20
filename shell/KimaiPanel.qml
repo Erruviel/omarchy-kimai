@@ -43,6 +43,10 @@ Panel {
   property string selActivity: ""
   property bool busy: false
   property string lastError: ""
+  // Short-lived confirmation after a manual add, so a booked entry is
+  // visibly acknowledged instead of the form just resetting.
+  property string lastNotice: ""
+  property string pendingNotice: ""
 
   // Manual mode: type the times instead of running a live timer. Date
   // defaults to today; "From" alone starts a timer at that time, "From" +
@@ -218,8 +222,11 @@ Panel {
     var args = ["start", selProject, selActivity, descField.text.trim()]
     if (manual) {
       var day = dateOk(manualDate) ? manualDate : todayIso()
-      args.push(day + " " + fromField.text.trim())
-      args.push(toField.text.trim() === "" ? "" : day + " " + toField.text.trim())
+      var from = fromField.text.trim(), to = toField.text.trim()
+      args.push(day + " " + from)
+      args.push(to === "" ? "" : day + " " + to)
+      pendingNotice = (to === "" ? "Timer started at " + from : "Added " + from + "–" + to)
+        + " · " + dateLabel(day) + " · " + projectName(selProject) + " · " + activityName(selActivity)
     }
     runAction(args)
   }
@@ -252,7 +259,11 @@ Panel {
       var msg = "Kimai request failed"
       try { var r = JSON.parse(raw); if (r.message) msg = "HTTP " + r.code + ": " + String(r.message).slice(0, 160) } catch (e) {}
       lastError = msg
+      pendingNotice = ""
     } else {
+      lastNotice = pendingNotice
+      pendingNotice = ""
+      if (lastNotice !== "") noticeTimer.restart()
       descField.text = ""
       toField.text = ""
       fromField.text = ""
@@ -262,8 +273,14 @@ Panel {
     opened ? refreshDetails() : refresh()
   }
 
+  Timer {
+    id: noticeTimer
+    interval: 8000
+    onTriggered: root.lastNotice = ""
+  }
+
   onOpenedChanged: {
-    if (opened) lastError = ""
+    if (opened) { lastError = ""; lastNotice = "" }
     else pickerOpen = false
   }
 
@@ -433,6 +450,16 @@ Panel {
             color: root.state === "unconfigured" ? root.dim : root.urgent
             font.family: root.fontFamily
             font.pixelSize: Style.font.bodySmall
+          }
+
+          Text {
+            visible: root.lastNotice !== ""
+            width: parent.width
+            wrapMode: Text.WordWrap
+            text: "󰄬 " + root.lastNotice
+            color: root.barForeground
+            font.family: root.fontFamily
+            font.pixelSize: Style.font.caption
           }
 
           Text {
